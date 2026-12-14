@@ -198,6 +198,7 @@ function landBobber() {
   G.phase = 'wait';
   const baitFactor = 1 - G.upgrades.bait * 0.13;
   G.waitTimer = randRange(2.6, 6.4) * baitFactor;
+  G.waitTotal = G.waitTimer; // nibbles are scheduled as fractions of this
   G.nibblesLeft = 1 + Math.floor(rand() * 3);
   // Send the nearest ambient fish to investigate.
   let bestFish = null; let bestD = Infinity;
@@ -417,7 +418,7 @@ function newGame() {
 const keys = new Set();
 let pointer = { x: 820, y: SURFACE, down: false };
 
-function holdingReel() { return keys.has(' ') || pointer.down; }
+function holdingReel() { return keys.has(' ') || keys.has('enter') || pointer.down; }
 
 function update(dt) {
   G.t += dt;
@@ -470,8 +471,10 @@ function update(dt) {
     case 'wait': {
       G.bobber.y = SURFACE + Math.sin(G.t * 2.4) * 2.5;
       G.waitTimer -= dt;
-      const nibbleAt = [0.62, 0.38, 0.16];
-      if (G.nibblesLeft > 0 && G.waitTimer < nibbleAt[3 - G.nibblesLeft] * 6) {
+      // Nibbles land at fractions of the total wait, so a short wait (good
+      // bait) still spaces them out instead of firing them all on splashdown.
+      const nibbleAt = [0.68, 0.42, 0.18];
+      if (G.nibblesLeft > 0 && G.waitTimer < nibbleAt[3 - G.nibblesLeft] * (G.waitTotal || G.waitTimer)) {
         G.nibblesLeft -= 1;
         G.bobber.y = SURFACE + 7;
         G.ripples.push({ x: G.bobber.x, y: SURFACE + 3, r: 3, age: 0 });
@@ -549,12 +552,19 @@ window.addEventListener('keydown', (e) => {
   }
   if (G.screen === 'dayend' && k === 'enter') { nextDay(); return; }
   if (G.screen === 'gameover' && k === 'enter') { newGame(); return; }
-  if (k === ' ') pressAction();
+  if (k === ' ' || k === 'enter') pressAction();
 });
 window.addEventListener('keyup', (e) => {
   const k = e.key.toLowerCase();
   keys.delete(k);
-  if (k === ' ' && G.screen === 'play' && G.phase === 'charge') releaseCast();
+  if ((k === ' ' || k === 'enter') && G.screen === 'play' && G.phase === 'charge') releaseCast();
+});
+// Losing focus mid-hold would otherwise leave Space "stuck down" (the keyup
+// never arrives) and the fish would reel itself into a snapped line.
+window.addEventListener('blur', () => {
+  keys.clear();
+  pointer.down = false;
+  if (G.screen === 'play' && G.phase === 'charge') G.phase = 'aim';
 });
 
 function togglePanel(name) {
@@ -1165,7 +1175,8 @@ function drawHUD() {
     if (G.phase === 'charge') {
       prompt('Release when the dashed ring meets your aim ring!');
       const landX = CAST_MIN_X + G.power * (CAST_MAX_X - CAST_MIN_X);
-      meter(440, 648, 400, 22, G.power, Math.abs(landX - G.aimX) < 30 ? '#7ee787' : '#ffb347', 'CAST POWER');
+      const aimFrac = (G.aimX - CAST_MIN_X) / (CAST_MAX_X - CAST_MIN_X);
+      meter(440, 648, 400, 22, G.power, Math.abs(landX - G.aimX) < 30 ? '#7ee787' : '#ffb347', 'CAST POWER', aimFrac);
     }
     if (G.phase === 'wait') prompt('Watch the bobber… nibbles are not bites. Wait for the plunge!');
     if (G.phase === 'bite') prompt('STRIKE! Space or click — now!');
@@ -1183,13 +1194,20 @@ function prompt(str) {
   panel((W - w) / 2, 668, w, 40, 'rgba(8,20,36,0.8)');
   text(str, W / 2, 689, 19, '#fdf6e3', 'center');
 }
-function meter(x, y, w, h, frac, colour, label) {
+function meter(x, y, w, h, frac, colour, label, markerFrac = null) {
   panel(x - 14, y - 30, w + 28, h + 48, 'rgba(8,20,36,0.85)');
   text(label, x + w / 2, y - 14, 15, '#ffe9a8', 'center', 800);
   rr(x, y, w, h, h / 2);
   ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill();
   rr(x, y, Math.max(h, w * clamp(frac, 0, 1)), h, h / 2);
   ctx.fillStyle = colour; ctx.fill();
+  if (markerFrac !== null) {
+    // tick showing where the aim ring sits, so release timing reads off the bar
+    const mx = x + w * clamp(markerFrac, 0, 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(mx - 2, y - 5, 4, h + 10);
+    text('aim', mx, y + h + 12, 12.5, 'rgba(253,246,227,0.9)', 'center', 700);
+  }
 }
 function drawReelMeters() {
   const h = G.hooked;
@@ -1216,6 +1234,19 @@ function drawReelMeters() {
   rr(x + 150, y + 54, Math.max(14, 200 * clamp(1 - h.dist / 110, 0, 1)), 14, 7);
   ctx.fillStyle = '#7ee787'; ctx.fill();
   text(`fish stamina ${Math.round(clamp(h.stamina, 0, 1) * 100)}%`, x + 368, y + 62, 16, '#fdf6e3');
+  if (frac > 0.86) {
+    // edge-of-screen alarm: the line is about to snap, eyes may be on the fish
+    const pulse = 0.35 + 0.3 * Math.abs(Math.sin(G.t * 9));
+    ctx.strokeStyle = `rgba(255,80,64,${pulse})`;
+    ctx.lineWidth = 14;
+    ctx.strokeRect(7, 7, W - 14, H - 14);
+    ctx.font = '900 26px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(40,6,4,0.9)';
+    ctx.strokeText('EASE OFF — LINE ABOUT TO SNAP!', W / 2, 128);
+    text('EASE OFF — LINE ABOUT TO SNAP!', W / 2, 128, 26, '#ff8a7a', 'center', 900);
+  }
 }
 
 // ---------- screens ----------
